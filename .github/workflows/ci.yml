@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'phase/**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [20, 22]
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: authkit
+          POSTGRES_PASSWORD: authkit_ci_password
+          POSTGRES_DB: authkit_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U authkit -d authkit_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgres://authkit:authkit_ci_password@localhost:5432/authkit_ci
+      REDIS_URL: redis://localhost:6379
+      JWT_ALG: HS256
+      JWT_ACCESS_SECRET: ci-access-secret-minimum-32-characters
+      JWT_REFRESH_SECRET: ci-refresh-secret-minimum-32-characters
+      JWT_ISSUER: auth-kit
+      JWT_AUDIENCE: example-app
+      OTP_PEPPER: ci-otp-pepper-min-16
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build auth-kit & example-app
+        run: npm run build
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Verify migrations up and down on clean DB
+        run: |
+          npm run migration:run --workspace=example-app
+          npm run migration:revert --workspace=example-app
+          npm run migration:run --workspace=example-app
+
+      - name: Run unit & e2e tests with coverage
+        run: npm run test:cov
+
+      - name: Upload coverage report
+        if: matrix.node-version == 20
+        uses: actions/upload-artifact@ea165f8d65b6e2a0e669969b380178b1374f0711 # v4.6.2
+        with:
+          name: coverage-report
+          path: coverage/
+
+      - name: Security audit
+        run: npm audit --audit-level=high
+
+      - name: Dry-run package publish
+        run: npm publish --dry-run --workspace=@myscope/nestjs-auth-kit
